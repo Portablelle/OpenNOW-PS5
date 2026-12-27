@@ -18,8 +18,11 @@ public:
 
     bool connect();
     void disconnect();
+    // Last disconnect() pass, then the socket closes: nothing is written afterwards.
+    void close();
     void poll();
-    void send_message(const std::string& msg);
+    // False if not queued.
+    bool send_message(const std::string& msg);
     // Control-frame ping (the classic NVST RTSP channel's 2 s keepalive). False if not queued.
     bool send_ping(const uint8_t* payload, size_t length);
 
@@ -30,6 +33,9 @@ public:
     void set_max_incoming_message(size_t bytes) { max_incoming_ = bytes; }
     void set_custom_headers(const std::vector<std::string>& headers) { custom_headers_ = headers; }
     bool is_connected() const { return connected_; }
+    // Outgoing frames written to the socket, and those plus the ones still queued. Kept after a loss.
+    uint64_t frames_written() const { return tx_queue_.written(); }
+    uint64_t frames_queued() const { return tx_queue_.queued(); }
     std::string get_last_error() const { return last_error_; }
 
 private:

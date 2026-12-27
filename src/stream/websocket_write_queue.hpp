@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -35,14 +36,19 @@ public:
                bytes <= MaximumBytes - queued_bytes_;
     }
 
-    bool enqueue(std::vector<uint8_t>&& bytes, Clock::time_point now)
+    bool enqueue(std::vector<uint8_t>&& bytes)
     {
         if (!can_enqueue(bytes.size()))
             return false;
         queued_bytes_ += bytes.size();
-        frames_.push_back({std::move(bytes), 0, now + SendTimeout});
+        frames_.push_back({std::move(bytes), 0, std::nullopt});
         return true;
     }
+
+    // Frames fully handed to the writer, and those plus the waiting ones. reset() drops the waiting
+    // frames only, so a frame that was never written stays past written().
+    uint64_t written() const { return written_; }
+    uint64_t queued() const { return written_ + frames_.size(); }
 
     void reset()
     {
@@ -55,12 +61,14 @@ public:
     {
         for (size_t writes = 0; writes < MaximumWritesPerPoll && !frames_.empty(); ++writes) {
             Frame& frame = frames_.front();
-            if (now() >= frame.deadline)
-                return DrainResult::TimedOut;
+            // The clock starts at the first write attempt, and only a refused write can time out: time
+            // the caller spends elsewhere says nothing about the socket.
+            if (!frame.deadline)
+                frame.deadline = now() + SendTimeout;
             const size_t length = std::min(MaximumWriteBytes, frame.bytes.size() - frame.offset);
             const WriteResult result = writer(frame.bytes.data() + frame.offset, length);
             if (result.status == WriteStatus::Again)
-                return DrainResult::Pending;
+                return now() >= *frame.deadline ? DrainResult::TimedOut : DrainResult::Pending;
             if (result.status == WriteStatus::Error || result.bytes > length)
                 return DrainResult::WriteError;
             if (result.bytes == 0)
@@ -69,6 +77,7 @@ public:
             if (frame.offset == frame.bytes.size()) {
                 queued_bytes_ -= frame.bytes.size();
                 frames_.pop_front();
+                ++written_;
             }
         }
         return frames_.empty() ? DrainResult::Complete : DrainResult::Pending;
@@ -79,11 +88,12 @@ private:
     {
         std::vector<uint8_t> bytes;
         size_t offset;
-        Clock::time_point deadline;
+        std::optional<Clock::time_point> deadline;
     };
 
     std::deque<Frame> frames_;
     size_t queued_bytes_ = 0;
+    uint64_t written_ = 0;
 };
 
 }

@@ -87,6 +87,7 @@ def serve(listener, failure):
             if received[0] == 8:
                 break
         assert (1, b'{"client":1}') in seen
+        assert seen[-2] == (1, b'{"last":1}')
         assert (10, b'ping') in seen
 
 

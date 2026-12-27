@@ -59,5 +59,11 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     assert((messages == std::vector<std::string>{"{\"text\":1}", "{\"binary\":1}"}));
+    // Closing still writes a waiting frame, and the count survives the socket.
+    assert(client.send_message("{\"last\":1}"));
+    const auto last = client.frames_queued();
     client.disconnect();
+    client.close();
+    assert(client.frames_written() >= last);
+    assert(!client.send_message("{}"));
 }

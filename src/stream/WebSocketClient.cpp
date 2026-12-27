@@ -62,6 +62,10 @@ bool starts_with(const std::string& value, const char* prefix)
 WebSocketClient::WebSocketClient(const std::string& url) : url_(url) {}
 
 WebSocketClient::~WebSocketClient() {
+    close();
+}
+
+void WebSocketClient::close() {
     disconnect();
     close_transport();
 }
@@ -317,11 +321,11 @@ bool WebSocketClient::send_frame(uint8_t opcode, const uint8_t* payload, size_t 
         frame.push_back(payload[i] ^ mask_key[i % 4]);
     }
 
-    return tx_queue_.enqueue(std::move(frame), opennow::websocket::WriteQueue::Clock::now());
+    return tx_queue_.enqueue(std::move(frame));
 }
 
-void WebSocketClient::send_message(const std::string& msg) {
-    send_frame(0x81, (const uint8_t*)msg.data(), msg.length());
+bool WebSocketClient::send_message(const std::string& msg) {
+    return send_frame(0x81, (const uint8_t*)msg.data(), msg.length());
 }
 
 bool WebSocketClient::send_ping(const uint8_t* payload, size_t length) {

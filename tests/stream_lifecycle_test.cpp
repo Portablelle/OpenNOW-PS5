@@ -10,7 +10,7 @@
 
 namespace {
 int peers = 0, sockets = 0, runtimes = 0;
-bool inPoll = false, inLoop = false, dropSocket = false, dropAssociation = false;
+bool inPoll = false, inLoop = false, dropSocket = false, peerCloses = false, dropAssociation = false;
 bool mediaStarts = true, peerStarts = true, socketStarts = true, entropyWorks = true;
 bool assemblerReady = true, nullAnswer = false;
 bool mediaRunning = false;
@@ -48,6 +48,12 @@ void* dataContext = nullptr;
 void (*localIce)(char*, void*) = nullptr;
 void* localIceContext = nullptr;
 WebSocketClient* websocket = nullptr;
+bool holdWrites = false, refuseMessage = false;
+unsigned writeOnPass = 0; // The disconnect() call that finds the socket writable; 0: none does.
+void writeAll(opennow::websocket::WriteQueue& queue) {
+    using Queue = opennow::websocket::WriteQueue;
+    queue.drain([](const uint8_t*, size_t size) { return Queue::WriteResult{Queue::WriteStatus::Progress, size}; }, [] { return Queue::Clock::now(); });
+}
 constexpr const char* answer =
     "v=0\r\na=group:BUNDLE video audio datachannel\r\n"
     "a=ice-ufrag:test\r\na=ice-pwd:test-password\r\n"
@@ -104,19 +110,34 @@ struct PeerConnection {
 };
 
 WebSocketClient::WebSocketClient(const std::string& url): url_(url) { ++sockets; websocket = this; }
-WebSocketClient::~WebSocketClient() { assert(!inPoll); --sockets; websocket = nullptr; }
+WebSocketClient::~WebSocketClient() {
+    assert(!inPoll);
+    // The stream has read the count: nothing may be written any more.
+    const auto written = frames_written();
+    close();
+    assert(frames_written() == written);
+    --sockets; websocket = nullptr;
+}
 bool WebSocketClient::connect() {
     connectedUrl = url_;
     assert(std::find(custom_headers_.begin(), custom_headers_.end(),
         "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36") != custom_headers_.end());
     connected_ = socketStarts; last_error_ = "mock connect failure"; return connected_;
 }
-void WebSocketClient::disconnect() { connected_ = false; }
-void WebSocketClient::send_message(const std::string& message) { outbound.push_back(message); }
+void WebSocketClient::disconnect() { if (writeOnPass && !--writeOnPass) writeAll(tx_queue_); connected_ = false; }
+void WebSocketClient::close() { disconnect(); tx_queue_.reset(); }
+bool WebSocketClient::send_message(const std::string& message) {
+    if (refuseMessage) { refuseMessage = false; last_error_ = "mock queue refusal"; return false; }
+    outbound.push_back(message);
+    return tx_queue_.enqueue({0});
+}
 void WebSocketClient::poll() {
     inPoll = true;
-    if (dropSocket) { connected_ = false; last_error_ = "mock socket loss"; dropSocket = false; }
+    // A lost socket takes the queue with it; after a close frame from the peer, disconnect() can still write it.
+    if (dropSocket) { connected_ = false; tx_queue_.reset(); last_error_ = "mock socket loss"; dropSocket = false; }
+    if (peerCloses) { connected_ = false; last_error_ = "mock peer close"; peerCloses = false; }
     if (!incoming.empty()) { auto message = std::move(incoming); incoming.clear(); on_message_(message); }
+    if (connected_ && !holdWrites) writeAll(tx_queue_);
     inPoll = false;
 }
 
@@ -273,6 +294,89 @@ void peerRemovedRecovery() {
     incoming = peerRemoved;
     stream.tick(1000000);
     assert(!stream.failed());
+    stream.stop();
+    clean();
+}
+
+// An answer that never left the queue is not an answer: losing signaling then ends the stream as one that never started.
+void unwrittenAnswer() {
+    opennow::Media media;
+    opennow::Stream stream(media);
+    for (bool removed : {false, true}) {
+        assert(stream.start(session(), "test"));
+        diagnostics.clear();
+        holdWrites = true;
+        queuePayload("sdp", answer);
+        stream.tick(1000000);
+        assert(!stream.failed() && !stream.answered());
+        if (removed) incoming = peerRemoved;
+        else { dropSocket = true; writeOnPass = 1; }
+        stream.tick(1100000);
+        assert(stream.failed() && !stream.active() && !stream.answered());
+        assert(!std::strcmp(stream.status(), removed ? "Signaling: peerRemoved" : "Signaling: mock socket loss"));
+        assert(std::none_of(diagnostics.begin(), diagnostics.end(), [](const auto& note) { return note.rfind("SIGNALING ", 0) == 0; }));
+        clean();
+        holdWrites = false;
+    }
+    // Closing the socket writes the waiting answer: it counts, and the media goes on without signaling.
+    // A socket writable only after the last pass comes too late: the answer is dropped, not written unseen.
+    for (bool removed : {false, true}) for (unsigned pass : {1u, 2u, 3u}) {
+        assert(stream.start(session(), "test"));
+        diagnostics.clear();
+        holdWrites = true;
+        queuePayload("sdp", answer);
+        stream.tick(1000000);
+        assert(!stream.failed() && !stream.answered());
+        if (removed) incoming = peerRemoved;
+        else peerCloses = true;
+        writeOnPass = pass;
+        stream.tick(1100000);
+        const bool written = pass < 3;
+        assert(stream.failed() != written && stream.active() == written && stream.answered() == written && sockets == 0);
+        assert(noted(removed ? "SIGNALING lost after answer: peerRemoved" : "SIGNALING lost after answer: mock peer close") == written);
+        writeOnPass = 0;
+        holdWrites = false;
+        stream.stop();
+        clean();
+    }
+    // The cleanup of a failed stream can write it too: answered() tells so until stop().
+    for (unsigned pass : {1u, 2u, 3u}) {
+        assert(stream.start(session(), "test"));
+        holdWrites = true;
+        queuePayload("sdp", answer);
+        stream.tick(1000000);
+        assert(!stream.failed() && !stream.answered());
+        incoming = R"({"peer_msg":{"from":1,"msg":"BYE"}})";
+        writeOnPass = pass;
+        stream.tick(1100000);
+        assert(stream.failed() && !stream.active() && stream.answered() == (pass < 3));
+        writeOnPass = 0;
+        holdWrites = false;
+        clean();
+        stream.stop();
+        assert(!stream.answered());
+    }
+    // An answer the queue refuses ends the stream: no later frame can pass for it.
+    assert(stream.start(session(), "test"));
+    outbound.clear();
+    refuseMessage = true;
+    queuePayload("sdp", answer);
+    stream.tick(1000000);
+    stream.tick(1100000);
+    assert(stream.failed() && !stream.active() && !stream.answered() && outbound.empty());
+    assert(!std::strcmp(stream.status(), "Could not send the WebRTC answer: mock queue refusal"));
+    clean();
+    // Written late, it counts: the media goes on without signaling.
+    assert(stream.start(session(), "test"));
+    holdWrites = true;
+    queuePayload("sdp", answer);
+    stream.tick(1000000);
+    holdWrites = false;
+    stream.tick(1100000);
+    assert(stream.answered());
+    dropSocket = true;
+    stream.tick(1200000);
+    assert(!stream.failed() && stream.active() && stream.answered());
     stream.stop();
     clean();
 }
@@ -569,6 +673,7 @@ int main() {
     assert(stream.failed());
     clean();
     peerRemovedRecovery();
+    unwrittenAnswer();
     inputHeartbeatBackpressure();
     closeDiagnostics();
 
