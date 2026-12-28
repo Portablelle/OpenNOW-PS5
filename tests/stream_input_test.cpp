@@ -24,6 +24,13 @@ void wireFixtures() {
     assert((mouseMove(-32768,32767,2,stamp)==Bytes{0x07,0,0,0,0x80,0x00,0x7f,0xff,0,0,0,0,0,0,T8}));
     assert((mouseButton(true,3,3,stamp)==Bytes{0x23,T8,0x22,0x08,0,0,0,0x03,0,0,0,0,0,T8}));
     assert((mouseButton(false,1,2,stamp)==Bytes{0x09,0,0,0,0x01,0,0,0,0,0,T8}));
+    // The side buttons: 4 is back, 5 is forward.
+    for(const std::uint8_t b:{std::uint8_t(4),std::uint8_t(5)}) {
+        assert((mouseButton(true,b,2,stamp)==Bytes{0x08,0,0,0,b,0,0,0,0,0,T8}));
+        assert((mouseButton(false,b,2,stamp)==Bytes{0x09,0,0,0,b,0,0,0,0,0,T8}));
+        assert((mouseButton(true,b,3,stamp)==Bytes{0x23,T8,0x22,0x08,0,0,0,b,0,0,0,0,0,T8}));
+        assert((mouseButton(false,b,3,stamp)==Bytes{0x23,T8,0x22,0x09,0,0,0,b,0,0,0,0,0,T8}));
+    }
     assert((mouseWheel(-120,120,2,stamp)==Bytes{0x0a,0,0,0,0xff,0x88,0,0x78,0,0,0,0,0,0,T8}));
     assert((mouseWheel(120,-120,3,stamp)==Bytes{0x23,T8,0x22,0x0a,0,0,0,0,0x78,0xff,0x88,0,0,0,0,0,0,T8}));
 }
@@ -481,7 +488,7 @@ void physicalScenarios() {
     const auto record=[&](unsigned i,std::uint64_t time,std::uint32_t buttons,std::int32_t x,std::int32_t y,std::int32_t wheel){
         auto* r=records+i*mouseRecordSize;std::memcpy(r,&time,8);r[8]=1;std::memcpy(r+12,&buttons,4);
         std::memcpy(r+16,&x,4);std::memcpy(r+20,&y,4);std::memcpy(r+24,&wheel,4);};
-    record(0,20,mouseLeft|8,3,-2,1);record(1,10,mouseRight,4,5,1);
+    record(0,20,mouseLeft|32,3,-2,1);record(1,10,mouseRight,4,5,1);
     std::uint64_t newest=0;
     auto frame=parseMouse(records,2,newest);
     // Records in timestamp order: right (t=10) then left (t=20).
@@ -500,6 +507,18 @@ void physicalScenarios() {
     frame=parseMouse(records,1,newest);
     assert(frame.seen&&frame.buttons==0&&frame.stateCount==1&&frame.states[0]==0&&!frame.dx&&!frame.wheel);
     assert(parseMouse(records,-1,newest).stateCount==0);
+    // The side buttons are kept, alone and with others; bits above them are not.
+    record(0,50,mouseBack,0,0,0);record(1,51,mouseForward,0,0,0);
+    frame=parseMouse(records,2,newest);
+    assert(frame.stateCount==2&&frame.states[0]==mouseBack&&frame.states[1]==mouseForward&&frame.buttons==mouseForward);
+    constexpr std::uint8_t allButtons=mouseLeft|mouseRight|mouseMiddle|mouseBack|mouseForward;
+    record(0,52,mouseLeft|mouseBack,0,0,0);record(1,53,0xffffffffU,0,0,0);
+    frame=parseMouse(records,2,newest);
+    assert(frame.stateCount==2&&frame.states[0]==(mouseLeft|mouseBack)&&frame.states[1]==allButtons&&frame.buttons==allButtons);
+    // Losing the mouse releases them too.
+    record(0,54,mouseBack|mouseForward,0,0,0);record(1,55,mouseBack|mouseForward,0,0,0);records[mouseRecordSize+8]=0;
+    frame=parseMouse(records,2,newest);
+    assert(frame.stateCount==2&&frame.states[0]==(mouseBack|mouseForward)&&frame.states[1]==0&&frame.buttons==0);
 
     // Shift+Q down, then Q up while Shift stays, then everything up.
     InputQueue queue;
@@ -646,6 +665,18 @@ void buttonStateScenarios() {
     // The queue refusing everything still merges, and only then.
     room=0;states.push(full,queue);
     assert(states.merged>0&&states.count==ButtonStates::capacity);
+    // Side buttons wait and drain in order like the others.
+    states.reset();
+    const std::uint8_t side[4]={mouseBack,mouseBack|mouseForward,mouseForward,0};
+    MouseFrame sideFrame;sideFrame.stateCount=4;
+    std::memcpy(sideFrame.states,side,sizeof(side));
+    states.push(sideFrame,[](std::uint8_t){return false;});
+    assert(states.count==4&&states.current==0&&!std::memcmp(states.pending,side,sizeof(side)));
+    n=0;
+    states.drain([&](std::uint8_t s){if(n==2)return false;assert(s==side[n]);++n;return true;});
+    assert(n==2&&states.count==2&&states.current==(mouseBack|mouseForward));
+    states.drain([&](std::uint8_t s){assert(s==side[n]);++n;return true;});
+    assert(n==4&&!states.count&&!states.current);
 }
 
 int main() {

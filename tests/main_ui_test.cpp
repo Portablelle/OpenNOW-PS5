@@ -1061,6 +1061,28 @@ bool scenarios(ps5::demo::Canvas& canvas) noexcept {
         testTouch.touch[0]={360,280,4,{}};draw(canvas);
         assert(inputQueue.take(e,false)&&e.kind==InputEvent::Kind::move&&e.dx==60&&e.dy==-20);
         testTouch={};
+        {
+            // Physical mouse buttons: each has its GeForce NOW number, back is 4 and forward is 5.
+            using namespace opennow::physical;
+            const struct {std::uint8_t mask,button;} map[]={{mouseLeft,1},{mouseMiddle,2},{mouseRight,3},{mouseBack,4},{mouseForward,5}};
+            for(const auto& m:map) {
+                physicalButtons.current=m.mask;draw(canvas);
+                assert(inputQueue.take(e,false)&&e.kind==InputEvent::Kind::button&&e.button==m.button&&e.down&&!inputQueue.size());
+                draw(canvas);assert(!inputQueue.size());
+                physicalButtons.current=0;draw(canvas);
+                assert(inputQueue.take(e,false)&&e.kind==InputEvent::Kind::button&&e.button==m.button&&!e.down&&!inputQueue.size());
+            }
+            // A reset (stream input stopped) releases held side buttons.
+            physicalButtons.current=mouseBack|mouseForward;draw(canvas);
+            assert(inputQueue.take(e,false)&&e.button==4&&e.down&&inputQueue.take(e,false)&&e.button==5&&e.down);
+            physicalButtons.reset();draw(canvas);
+            assert(inputQueue.take(e,false)&&e.button==4&&!e.down&&inputQueue.take(e,false)&&e.button==5&&!e.down);
+            // Losing the pad cancels the queue, which releases them on the wire, and forgets them here.
+            physicalButtons.current=mouseBack|mouseForward;draw(canvas);drain();
+            testConnected=false;draw(canvas);
+            assert(cancelled()&&!inputQueue.size()&&!sentMouse&&!physicalButtons.current);
+            testConnected=true;draw(canvas);assert(!inputQueue.size());
+        }
         testButtons=PS5_PAD_BUTTON_OPTIONS;draw(canvas);
         testButtons=PS5_PAD_BUTTON_OPTIONS|PS5_PAD_BUTTON_TOUCH_PAD;draw(canvas);
         assert(take()==2&&http.cancelled&&!inputQueue.size()&&publishedPad.buttons==PS5_PAD_BUTTON_OPTIONS);

@@ -1898,8 +1898,10 @@ bool draw(ps5::demo::Canvas& c) noexcept {
     const auto sendButtons=[&](std::uint8_t physical){
         const unsigned wanted=((touchMouse.held==opennow::TouchMouse::left||pointer.left||(physical&opennow::physical::mouseLeft))?1U<<1:0U)|
                               ((physical&opennow::physical::mouseMiddle)?1U<<2:0U)|
-                              ((touchMouse.held==opennow::TouchMouse::right||pointer.right||(physical&opennow::physical::mouseRight))?1U<<3:0U);
-        for(const std::uint8_t b:{std::uint8_t(1),std::uint8_t(2),std::uint8_t(3)}) {
+                              ((touchMouse.held==opennow::TouchMouse::right||pointer.right||(physical&opennow::physical::mouseRight))?1U<<3:0U)|
+                              ((physical&opennow::physical::mouseBack)?1U<<4:0U)|
+                              ((physical&opennow::physical::mouseForward)?1U<<5:0U);
+        for(std::uint8_t b=1;b<=5;++b) {
             const unsigned bit=1U<<b;
             if(((wanted^sentMouse)&bit)&&inputQueue.button(b,(wanted&bit)!=0))sentMouse^=bit;
         }

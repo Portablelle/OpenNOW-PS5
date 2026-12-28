@@ -26,7 +26,7 @@
 
 namespace opennow::physical {
 constexpr std::size_t keyboardStateSize=96, mouseRecordSize=40, mouseRecords=64, keyboardKeys=16;
-enum : std::uint8_t { mouseLeft=1, mouseRight=2, mouseMiddle=4 };
+enum : std::uint8_t { mouseLeft=1, mouseRight=2, mouseMiddle=4, mouseBack=8, mouseForward=16 };
 enum : std::uint8_t { metaModifier=8 };
 
 struct KeyCode { std::uint16_t vk=0, scan=0; };
@@ -170,7 +170,7 @@ inline MouseFrame parseMouse(const std::uint8_t* records,int count,std::uint64_t
         if(connected){out.dx+=reads32(r+16);out.dy+=reads32(r+20);out.wheel+=reads32(r+24);}
         if(read64(r)<newest)continue;
         newest=read64(r);
-        const auto buttons=connected?static_cast<std::uint8_t>(read32(r+12)&(mouseLeft|mouseRight|mouseMiddle)):std::uint8_t(0);
+        const auto buttons=connected?static_cast<std::uint8_t>(read32(r+12)&(mouseLeft|mouseRight|mouseMiddle|mouseBack|mouseForward)):std::uint8_t(0);
         if(!out.stateCount||out.states[out.stateCount-1]!=buttons)out.states[out.stateCount++]=buttons;
         out.buttons=buttons;out.seen=true;
     }
