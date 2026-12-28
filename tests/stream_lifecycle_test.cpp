@@ -249,31 +249,35 @@ void peerRemovedRecovery() {
         incoming = peerRemoved;
         stream.tick(1000000);
         assert(!stream.failed() && stream.active() && sockets == 0 && peers == 1);
-        assert(noted("SIGNALING peerRemoved: retry 1/2"));
+        assert(noted(std::string("SIGNALING peerRemoved: retry 1/2 reconnect=") + (resumed ? "0" : "1")));
         stream.tick(1999999);
         assert(sockets == 0 && connectedUrl.empty());
         outbound.clear();
         stream.tick(2000000);
-        assert(!stream.failed() && sockets == 1 && connectedUrl == url + "&reconnect=1");
+        assert(!stream.failed() && sockets == 1 && connectedUrl == url + (resumed ? "" : "&reconnect=1"));
         assert(!outbound.empty() && outbound.front().find("\"peer_info\"") != std::string::npos);
         outbound.clear();
         queuePayload("sdp", answer);
         stream.tick(2100000);
-        assert(!stream.failed() && std::any_of(outbound.begin(), outbound.end(), [](const auto& text) { return text.find("nvstSdp") != std::string::npos; }));
+        assert(!stream.failed() && stream.answered());
+        assert(std::any_of(outbound.begin(), outbound.end(), [](const auto& text) { return text.find("nvstSdp") != std::string::npos; }));
         // After the answer the media does not need signaling: no retry, the stream goes on.
         incoming = peerRemoved;
         connectedUrl.clear();
         stream.tick(2200000);
         stream.tick(9000000);
-        assert(!stream.failed() && stream.active() && sockets == 0 && connectedUrl.empty());
+        assert(!stream.failed() && stream.active() && stream.answered() && mediaRunning && sockets == 0 && connectedUrl.empty());
         assert(noted("SIGNALING lost after answer: peerRemoved"));
         stream.stop();
         clean();
     }
     // Two retries, then the removal is final. A retry that cannot connect counts as one.
-    for (bool connects : {true, false}) {
-        assert(stream.start(session(), "test"));
+    for (bool resumed : {false, true}) for (bool connects : {true, false}) {
+        auto launch = session();
+        launch.signalingReconnect = resumed;
+        assert(stream.start(launch, "test"));
         socketStarts = connects;
+        diagnostics.clear();
         unsigned attempts = 0;
         incoming = peerRemoved;
         for (std::uint64_t now = 1000000; !stream.failed(); now += 500000) {
@@ -281,16 +285,19 @@ void peerRemovedRecovery() {
             connectedUrl.clear();
             stream.tick(now);
             if (connectedUrl.empty()) continue;
+            assert(connectedUrl == url + (resumed ? "" : "&reconnect=1"));
             ++attempts;
             if (connects) incoming = peerRemoved;
         }
         assert(attempts == 2 && !stream.active() && !stream.answered() && !std::strcmp(stream.status(), "Signaling: peerRemoved"));
+        for (const char* retry : {"1/2", "2/2"}) assert(noted(std::string("SIGNALING peerRemoved: retry ") + retry + " reconnect=" + (resumed ? "0" : "1")));
         clean();
         socketStarts = true;
         incoming.clear();
     }
-    // The next stream has its retries back.
+    // The next stream has its retries back, and does not keep the mode of the resumed one before it.
     assert(stream.start(session(), "test"));
+    assert(connectedUrl == url);
     incoming = peerRemoved;
     stream.tick(1000000);
     assert(!stream.failed());

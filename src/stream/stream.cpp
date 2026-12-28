@@ -109,14 +109,15 @@ void Stream::closeSignaling(){
  ws_->disconnect();ws_->close();noteAnswerWritten();delete ws_;ws_=nullptr;
 }
 void Stream::dropSignaling(std::uint64_t now){closeSignaling();if(!signalingLostAt_)signalingLostAt_=now;}
-// The server dropped this peer from signaling. After the answer the media goes on without it, as for a
-// lost socket; before it, register again as a reconnect a bounded number of times. An answer lost in the
+// Before the answer, every retry uses the opposite mode from the initial registration.
+// A resume falls back to normal registration, while a normal launch retries as a reconnect.
+// After the answer is written, media continues without signaling. An answer lost in the
 // queue ends the stream: this peer connection cannot take a second offer.
 void Stream::recoverSignaling(std::uint64_t now){
  bool removed=peerRemoved_;peerRemoved_=false;
  if(signalingRetryAt_&&now>=signalingRetryAt_){
   signalingRetryAt_=0;peerId_=ack_=0;remoteId_=1;remoteCandidates_.clear();
-  if(connectSignaling(true)){signalingLostAt_=0;peerInfo();}
+  if(connectSignaling(!session_.signalingReconnect)){signalingLostAt_=0;peerInfo();}
   else{removed=true;opennow_media_note(("SIGNALING retry failed: "+ws_->get_last_error()).c_str());}
  }
  if(!removed)return;
@@ -125,7 +126,7 @@ void Stream::recoverSignaling(std::uint64_t now){
  else if(answerSent_||signalingRetries_==maxSignalingRetries)fail("Signaling: peerRemoved");
  else{
   signalingRetryAt_=now+signalingRetryDelay;
-  char note[64];std::snprintf(note,sizeof(note),"SIGNALING peerRemoved: retry %u/%u",++signalingRetries_,maxSignalingRetries);opennow_media_note(note);
+  char note[64];std::snprintf(note,sizeof(note),"SIGNALING peerRemoved: retry %u/%u reconnect=%d",++signalingRetries_,maxSignalingRetries,session_.signalingReconnect?0:1);opennow_media_note(note);
  }
 }
 void Stream::fail(const char* reason){if(!failed_){if(pc_&&answerSent_){const auto ice=peer_connection_get_state(pc_);if(ice==PEER_CONNECTION_NEW||ice==PEER_CONNECTION_CHECKING||ice==PEER_CONNECTION_CONNECTED)noteIce("at failure");}failed_=true;inputReady_=false;rumble_.reset();sessionTimer_.active=false;std::snprintf(status_,sizeof(status_),"%s",reason);}}
