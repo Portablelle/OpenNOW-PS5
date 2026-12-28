@@ -93,6 +93,7 @@ static void conflictTests() {
  {
   Mock mock;auto seat=existingSeat();seat.replace(seat.find("\"appId\":\"42\""),12,"\"appId\":\"43\"");const auto created=std::string(R"({"requestStatus":{"statusCode":11},"otherUserSessions":[)")+seat+"]}";mock.created=created.c_str();Cloud client(request,&mock);client.load("fixture-jwt","fixture-device");client.launch("fixture-jwt","fixture-device",1);
   assert(client.recover("fixture-jwt","fixture-device",2,StreamSettings{})==RecoveryResult::conflict&&mock.puts==0&&mock.deletes==0&&!*client.session().id);
+  assert(!std::strcmp(client.conflictInfo(),"requested=42 sessions=1 apps=43"));
   assert(client.recover("fixture-jwt","fixture-device",32,StreamSettings{})==RecoveryResult::none&&mock.lists==1&&mock.attempts==1);
  }
  {
@@ -109,6 +110,14 @@ static void conflictTests() {
   assert(client.recover("fixture-jwt","fixture-device",2,StreamSettings{})==RecoveryResult::none);
   mock.created=R"({"requestStatus":{"statusCode":4,"statusDescription":"INTERNAL_ERROR_STATUS"}})";client.launch("fixture-jwt","fixture-device",3);
   assert(std::strstr(client.view().message,"INTERNAL_ERROR_STATUS")&&!std::strcmp(client.view().reportMessage(),client.view().message));
+ }
+ {
+  // Limited mode (live: 500 code 81): the same, a plain message and CloudMatch's own error in the report.
+  Mock mock;mock.createStatus=500;mock.created=R"({"requestStatus":{"statusCode":81,"statusDescription":"STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D","unifiedErrorCode":-1970208755},"session":{"sessionId":"","status":0,"errorCode":0}})";
+  Cloud client(request,&mock);client.load("fixture-jwt","fixture-device");client.launch("fixture-jwt","fixture-device",1);
+  assert(client.view().launchError&&!client.view().notEntitled&&!client.view().sessionConflict&&!*client.session().id&&client.recoveryRequired());
+  assert(!std::strcmp(client.view().message,"GeForce NOW is in limited mode: NVIDIA refused streaming (code 81)"));
+  assert(!std::strcmp(client.view().reportMessage(),"HTTP 500 code 81 / STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D / unified -1970208755 / session 0"));
  }
  {
   // NVIDIA's entitlement refusal (statusCode 18) is flagged so the UI can explain it; the raw code stays in the message.
@@ -211,7 +220,8 @@ static void recoveryTests() {
   Game requested=client.view().games[0];std::strcpy(requested.id,"0042");
   assert(client.recover("fixture-jwt","fixture-device",1,StreamSettings{},2,nullptr,true,&requested)==(missingApp?RecoveryResult::conflict:RecoveryResult::pending));
   assert(!mock.posts&&!mock.deletes&&mock.puts==static_cast<unsigned>(!missingApp));
-  if(!missingApp)assert(client.stop("fixture-jwt","fixture-device"));
+  if(missingApp)assert(!std::strcmp(client.conflictInfo(),"requested=42 sessions=1 apps=missing"));
+  else assert(client.stop("fixture-jwt","fixture-device"));
  }
  {
   Mock mock;mock.created="{}";mock.createStatus=500;
@@ -223,6 +233,7 @@ static void recoveryTests() {
   const Game other=client.view().games[1];
   assert(client.recover("fixture-jwt","fixture-device",2,StreamSettings{},2,nullptr,true,&other)==RecoveryResult::conflict);
   assert(!mock.puts&&!mock.deletes&&mock.posts==1&&!*client.session().id&&!std::strcmp(client.view().current.id,"43"));
+  assert(!std::strcmp(client.conflictInfo(),"requested=43 sessions=1 apps=42"));
   const Game original=client.view().games[0];
   assert(client.recover("fixture-jwt","fixture-device",3,StreamSettings{},2,nullptr,true,&original)==RecoveryResult::pending);
   assert(mock.puts==1&&!mock.deletes&&mock.posts==1);
@@ -324,7 +335,23 @@ static void recoveryTests() {
   assert(client.stop("fixture-jwt","fixture-device"));
   std::string other=seat;other.replace(other.find("fixture-id"),10,"different-id");const auto multiple=remoteList(seat+","+other);mock.remote=multiple.c_str();
   assert(client.recover("fixture-jwt","fixture-device",2,StreamSettings{})==RecoveryResult::conflict&&mock.deletes==1&&mock.puts==1);
+  assert(!std::strcmp(client.conflictInfo(),"requested=none sessions=2 apps=42,42"));
   client.dismissLaunchError();client.launch("fixture-jwt","fixture-device",3);assert(mock.posts==0);
+ }
+ {
+  // Conflict diagnostics: the app the seat lookup returns when it is the one that differs, and a bounded list.
+  Mock mock;const auto seat=existingSeat(),listed=remoteList(seat);auto changed=seat;changed.replace(changed.find("\"appId\":\"42\""),12,"\"appId\":\"77\"");
+  const auto lookup=envelope(changed);mock.remote=listed.c_str();mock.lookup=lookup.c_str();
+  Cloud client(request,&mock);client.load("fixture-jwt","fixture-device");const Game requested=client.view().games[0];
+  const auto conflict=[&](std::uint64_t now,const char* info){
+   assert(client.recover("fixture-jwt","fixture-device",now,StreamSettings{},2,nullptr,true,&requested)==RecoveryResult::conflict);
+   return !std::strcmp(client.conflictInfo(),info);
+  };
+  assert(conflict(1,"requested=42 sessions=1 apps=77"));
+  const auto many=[&](unsigned count){std::string seats;for(unsigned i=0;i<count;++i)seats+=(i?",":"")+std::string(R"({"status":2,"sessionId":"seat-)")+std::to_string(i)+R"(","sessionRequestData":{"appId":"2147483647"}})";return remoteList(seats);};
+  const auto full=many(32),over=many(40);
+  mock.remote=full.c_str();assert(conflict(2,"requested=42 sessions=32 apps=2147483647,2147483647,2147483647,2147483647,+28"));
+  mock.remote=over.c_str();assert(conflict(3,"requested=42 sessions=33 apps=unknown"));
  }
  for(const char* replacement:{"native","profile","dimensions","audio"}) {
   Mock mock;auto* root=cJSON_Parse(existingSeat().c_str());auto* data=cJSON_GetObjectItemCaseSensitive(root,"sessionRequestData");auto* features=cJSON_GetObjectItemCaseSensitive(data,"requestedStreamingFeatures");

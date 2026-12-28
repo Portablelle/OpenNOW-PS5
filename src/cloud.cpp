@@ -960,10 +960,11 @@ void Cloud::remoteSeat(const cJSON* session,const char* base) noexcept {
     if(*session_.id&&std::strcmp(id,session_.id))return;
     for(unsigned i=0;i<remoteCount_&&i<32;++i)if(!std::strcmp(id,remoteIds_[i]))return;
     if(remoteCount_>=32){remoteCount_=33;return;}
-    copy(remoteIds_[remoteCount_++],id);
+    int value;const bool hasApp=integer(obj(obj(session,"sessionRequestData"),"appId"),value)&&value>0;
+    remoteApps_[remoteCount_]=hasApp?value:0;copy(remoteIds_[remoteCount_++],id);
     if(remoteCount_!=1)return;
     remote_={};copy(remote_.id,id);copy(remote_.base,base);copy(remote_.control,base);
-    int value;if(integer(obj(obj(session,"sessionRequestData"),"appId"),value)&&value>0)std::snprintf(remote_.appId,sizeof(remote_.appId),"%d",value);
+    if(hasApp)std::snprintf(remote_.appId,sizeof(remote_.appId),"%d",value);
     char control[sizeof(remote_.control)];if(controlOrigin(session,control,sizeof(control)))copy(remote_.control,control);
 }
 RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels,const Session* retained,bool allowRetainedResume,const Game* requested) noexcept {
@@ -982,6 +983,18 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
     if(!connect(jwt,device,view_))return RecoveryResult::failed;
     const bool conflict=view_.sessionConflict;
     const bool matchRequested=requested||conflict;
+    const auto conflicted=[&] {
+        int app=0;char wanted[16]="none",apps[64]="unknown"; // remoteCount_ 33: more than 32, or one without a usable ID
+        if(matchRequested&&appId(view_.current.id,app))std::snprintf(wanted,sizeof(wanted),"%d",app);
+        // The first four app IDs, then how many more.
+        for(unsigned i=0,used=0;i<remoteCount_&&remoteCount_<=32;++i) {
+            if(i==4){std::snprintf(apps+used,sizeof(apps)-used,",+%u",remoteCount_-i);break;}
+            char one[16]="missing";if(remoteApps_[i]>0)std::snprintf(one,sizeof(one),"%d",remoteApps_[i]);
+            used+=static_cast<unsigned>(std::snprintf(apps+used,sizeof(apps)-used,"%s%s",i?",":"",one));
+        }
+        std::snprintf(conflictInfo_,sizeof(conflictInfo_),"requested=%s sessions=%u apps=%s",wanted,remoteCount_,apps);
+        view_.sessionConflict=true;failLaunch("Another cloud game is active. No session was changed");return RecoveryResult::conflict;
+    };
     if(!conflict||now>=conflictUntil_||!remoteCount_) {
         remote_={};remoteCount_=0;secureErase(remoteIds_,sizeof(remoteIds_));
         char regions[32][512]{};unsigned count=1;copy(regions[0],base_);bool incomplete=false;
@@ -1018,9 +1031,7 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
         view_.state=view_.count?CloudState::catalog:CloudState::idle;copy(view_.message,"Choose a game and store");return RecoveryResult::none;
     }
     int requestedApp=0,remoteApp=0;
-    if(remoteCount_!=1||(matchRequested&&*view_.current.id&&(!appId(view_.current.id,requestedApp)||!appId(remote_.appId,remoteApp)||requestedApp!=remoteApp))) {
-        view_.sessionConflict=true;failLaunch("Another cloud game is active. No session was changed");return RecoveryResult::conflict;
-    }
+    if(remoteCount_!=1||(matchRequested&&*view_.current.id&&(!appId(view_.current.id,requestedApp)||!appId(remote_.appId,remoteApp)||requestedApp!=remoteApp)))return conflicted();
     if(trust_&&!trust_(context_,remote_.control))return failed("Could not trust the existing session endpoint");
     char lookupBase[512];copy(lookupBase,remote_.control);
     char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",remote_.control,remote_.id);
@@ -1039,7 +1050,7 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
     if(status<1||status>6)return failed("The existing session is no longer resumable");
     const auto* request=obj(session,"sessionRequestData");
     const int existingApp=number(request,"appId",0);
-    if(matchRequested&&*view_.current.id){int requestedApp;if(!appId(view_.current.id,requestedApp)||existingApp!=requestedApp){view_.sessionConflict=true;failLaunch("Another cloud game is active. No session was changed");return RecoveryResult::conflict;}}
+    if(matchRequested&&*view_.current.id){int requestedApp;if(!appId(view_.current.id,requestedApp)||existingApp!=requestedApp){remoteApps_[0]=existingApp;return conflicted();}}
     const bool retainedMatches=retained&&!std::strcmp(retained->id,remote_.id);
     const bool hasRetained=retainedMatches&&validateSettings(retained->settings)==SettingsError::none;
     const Session saved=hasRetained?*retained:Session{};
@@ -1231,7 +1242,7 @@ bool Cloud::parseSession(const Response& r) noexcept {
             r.status,num(status,"statusCode",-1),str(status,"statusDescription"),
             str(status,"unifiedErrorCode"),num(sess,"errorCode",-1));
         if(cJSON_IsNumber(obj(status,"unifiedErrorCode")))std::snprintf(text,sizeof(text),"HTTP %ld code %d / %.64s / unified %d / session %d",r.status,num(status,"statusCode",-1),str(status,"statusDescription"),num(status,"unifiedErrorCode"),num(sess,"errorCode",-1));
-        if(number(status,"statusCode")==89){copy(view_.storageError,text);failLaunch(storageUnavailable);}
+        if(const char* plain=plainRefusal(number(status,"statusCode"))){copy(view_.refusalError,text);failLaunch(plain);}
         else failLaunch(text);
         view_.notEntitled=number(status,"statusCode")==18||containsInsensitive(str(status,"statusDescription"),"ENTITLEMENT_FAILURE");
         return false;}

@@ -1070,8 +1070,9 @@ void* worker(void*) {
         // Startup resume diagnostics (media.log); the host preview has no media log.
         {
             static const char* const names[]={"none","pending","conflict","failed"};
-            char line[224];std::snprintf(line,sizeof(line),"RESUME result=%s seat=%d classic=%d message=%.150s",names[static_cast<unsigned>(result)],
-                *cloud.session().id?1:0,cloud.session().classic?1:0,cloud.view().message);
+            const bool conflict=result==opennow::RecoveryResult::conflict;
+            char line[352];std::snprintf(line,sizeof(line),"RESUME result=%s seat=%d classic=%d message=%.150s%s%s",names[static_cast<unsigned>(result)],
+                *cloud.session().id?1:0,cloud.session().classic?1:0,cloud.view().message,conflict?" ":"",conflict?cloud.conflictInfo():"");
             opennow_media_note(line);
         }
 #endif

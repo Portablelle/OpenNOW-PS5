@@ -559,7 +559,7 @@ Result run(const Environment& env,const char* allocationBase,const char* keyboar
             result.notEntitled=true;
             std::snprintf(result.reason,sizeof(result.reason),"NVIDIA refused this store version (code %d, %.40s)",field(status,"statusCode"),str(status,"statusDescription"));
         }
-        if(field(status,"statusCode")==89)std::snprintf(result.reason,sizeof(result.reason),"%s",storageUnavailable);
+        if(const char* plain=plainRefusal(field(status,"statusCode")))std::snprintf(result.reason,sizeof(result.reason),"%s",plain);
         if(root.p&&conflict(root.p)){result.conflict=true;std::snprintf(result.reason,sizeof(result.reason),"another cloud session is active");FINISH("another cloud session is active; stop it first (nothing allocated)");}
         if(cJSON_IsObject(session)&&safeId(str(session,"sessionId")))std::snprintf(sessionId,sizeof(sessionId),"%s",str(session,"sessionId"));
         if(cJSON_IsObject(session)){describeTo(session,env.note,env.noteContext);capture(session,result);}

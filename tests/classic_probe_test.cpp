@@ -332,6 +332,15 @@ int main() {
         assert(logged(m,"create http=500 statusCode=89 statusDescription=USER_STORAGE_NOT_AVAILABLE CA8C3011 unifiedErrorCode=-896782319"));
         assert(logged(m,"session status=1")==(std::strstr(body,"\"session\"")!=nullptr)&&logged(m,"errorCode=1")==logged(m,"session status=1"));
     }
+    // Limited mode (live: 500 code 81): the same, with or without a session.
+    for(const char* body:{R"({"requestStatus":{"statusCode":81,"statusDescription":"STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D","unifiedErrorCode":-1970208755},"session":{"sessionId":"seat-secret-id","status":1,"errorCode":1}})",
+                          R"({"requestStatus":{"statusCode":81,"statusDescription":"STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D","unifiedErrorCode":-1970208755}})"}) {
+        Mock m;m.createStatus=500;m.created=body;
+        const auto result=classic::run(environment(m),"https://alloc.example/","en-US","jwt","device",fixtureGame(),classic::ProbeTarget{});
+        assert(!result.ready&&!result.notEntitled&&!result.seatHeld());
+        assert(!std::strcmp(result.reason,"GeForce NOW is in limited mode: NVIDIA refused streaming (code 81)")&&std::strlen(result.reason)<=70);
+        assert(logged(m,"create http=500 statusCode=81 statusDescription=STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D unifiedErrorCode=-1970208755"));
+    }
     // Resume an existing classic seat: no create, paused then ready on the control origin, the same release.
     {
         Mock m;m.polls={R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"seat-secret-id","status":4}})",readySeat};

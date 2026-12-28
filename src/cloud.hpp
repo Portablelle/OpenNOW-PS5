@@ -18,6 +18,10 @@ struct Game { char id[96]{}, title[160]{}, store[48]{}, art[160]{}, hero[160]{};
     unsigned char catalogFeatures=0; signed char catalogHdr=-1; char catalogHdrKey[40]{}; };
 // Shown when CloudMatch refuses a create with USER_STORAGE_NOT_AVAILABLE (statusCode 89), on either engine.
 inline constexpr const char* storageUnavailable="NVIDIA cloud storage is temporarily unavailable (code 89)";
+// The same for STREAMING_NOT_ALLOWED_IN_LIMITED_MODE (statusCode 81).
+inline constexpr const char* limitedMode="GeForce NOW is in limited mode: NVIDIA refused streaming (code 81)";
+// The plain message for a refused create, or null when CloudMatch's own error is shown.
+constexpr const char* plainRefusal(int statusCode) noexcept {return statusCode==89?storageUnavailable:statusCode==81?limitedMode:nullptr;}
 enum class CloudState { idle, loading, catalog, starting, queued, ready, failed };
 enum class LibrarySyncStage { idle, checking, syncing, refreshing, done, partial, failed, cooldown };
 struct LibrarySyncView {
@@ -58,9 +62,9 @@ struct CloudView {
     bool queuePaused=false;
     Game current{};
     char message[192]{};
-    char storageError[192]{}; // CloudMatch's own error behind a storageUnavailable message
-    // What a problem report carries: the message shown, or the error that storageUnavailable stands for.
-    const char* reportMessage() const noexcept {return std::strcmp(message,storageUnavailable)?message:storageError;}
+    char refusalError[192]{}; // CloudMatch's own error behind a plainRefusal message
+    // What a problem report carries: the message shown, or the error that a plainRefusal message stands for.
+    const char* reportMessage() const noexcept {return std::strcmp(message,storageUnavailable)&&std::strcmp(message,limitedMode)?message:refusalError;}
 };
 struct Session {
     char id[128]{}, signaling[1024]{}, mediaIp[128]{};
@@ -138,6 +142,9 @@ public:
     // retrying the launch checks it again (recovery).
     void classicEnded(bool released,const char* message=nullptr) noexcept;
     bool recoveryRequired() const {return recoveryBlocked_;}
+    // After recover() returned conflict, for media.log: the requested app ID, how many sessions are
+    // active and their app IDs. Never a session ID or an address.
+    const char* conflictInfo() const noexcept {return conflictInfo_;}
     // The GeForce NOW keyboardLayout id the next session asks for (en-US_qwerty, fr-FR...).
     void setKeyboardLayout(const char* layout) noexcept {std::snprintf(keyboardLayout_,sizeof(keyboardLayout_),"%s",layout&&*layout?layout:"en-US_qwerty");}
     const char* keyboardLayout() const noexcept {return keyboardLayout_;}
@@ -177,6 +184,8 @@ private:
     char gameLanguage_[gameLanguageSize]{};
     RemoteSeat remote_{};
     char remoteIds_[32][128]{};
+    int remoteApps_[32]{}; // app ID of each remoteIds_ entry, 0 when missing
+    char conflictInfo_[128]{};
     unsigned remoteCount_=0,pollFailures_=0,resumePolls_=0,unusableReadyPolls_=0;
     unsigned audioCapacity_=2;
     bool recoveryBlocked_=false,resumePending_=false;
