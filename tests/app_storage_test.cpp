@@ -96,6 +96,7 @@ extern "C" int sceKernelRename(const char *from, const char *to)
     return 0;
 }
 extern "C" void opennow_network_note(const char *);
+extern "C" void opennow_refresh_start_failed(void);
 extern "C" void opennow_media_note(const char *);
 
 int main()
@@ -111,6 +112,13 @@ int main()
     opennow_media_note("VIDEO dimensions changed: 1920x1080");
     assert((opened == std::vector<std::string>{"/download0/opennow/network.log",
                                                "/download0/opennow/media.log"}));
+    opened.clear();
+    for (int i = 0; i < 64; ++i) opennow_network_note("socket result=1 errno=0");
+    assert(opened.size() == 63); // One entry used above.
+    opened.clear();
+    for (int i = 0; i < 5; ++i) opennow_refresh_start_failed();
+    opennow_network_note("socket result=1 errno=0");
+    assert(opened == std::vector<std::string>(4, "/download0/opennow/network.log"));
 
     assert(std::string(accountPath()) == "/download0/opennow/account.bin");
     legacyReadable = true;

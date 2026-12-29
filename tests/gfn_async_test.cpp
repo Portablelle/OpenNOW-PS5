@@ -9,6 +9,7 @@
 #include <cstring>
 #include <future>
 #include <mutex>
+#include <pthread.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,8 +23,21 @@ struct Reply {
     std::string body;
     const char* error = nullptr;
 };
+std::size_t threadStackSize() {
+#ifdef __APPLE__
+    return pthread_get_stacksize_np(pthread_self());
+#else
+    pthread_attr_t attributes;
+    std::size_t size = 0;
+    assert(pthread_getattr_np(pthread_self(),&attributes) == 0);
+    assert(pthread_attr_getstacksize(&attributes,&size) == 0);
+    pthread_attr_destroy(&attributes);
+    return size;
+#endif
+}
 struct Transport {
     std::vector<Reply> replies;
+    std::atomic_size_t stackSize{0};
     std::atomic_size_t calls{0};
     std::mutex mutex;
     std::condition_variable changed;
@@ -33,6 +47,7 @@ struct Transport {
     static opennow::Response request(void* context, const char* method, const char* url,
         const char* body, const char* bearer, const char*) {
         auto& self = *static_cast<Transport*>(context);
+        self.stackSize.store(threadStackSize());
         const auto index = self.calls.fetch_add(1);
         assert(index < self.replies.size());
         auto& reply = self.replies[index];
@@ -125,6 +140,9 @@ int main() {
         for (unsigned i = 0; i < 20; ++i) login.tickAsync(125,Transport::request,&refresh);
         login.tick(125);
         assert(refresh.calls == 1 && owner.calls == 4);
+        // The renewal must set its own stack size: it needs over 100 KiB, more than the PS5's
+        // default thread stack. Bounded both ways, because host defaults can be larger.
+        assert(refresh.stackSize >= 960*1024 && refresh.stackSize <= 1088*1024);
         assert(!std::strcmp(login.cloudToken(),"cloud1") && contents(account.path) == saved);
         refresh.release(); refresh.waitRequests();
         assert(!std::strcmp(login.cloudToken(),"cloud1") && contents(account.path) == saved);

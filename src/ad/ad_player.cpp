@@ -27,6 +27,9 @@ extern const AVCodec ff_aac_decoder;
 extern const AVCodec ff_opus_decoder;
 extern const AVCodec ff_vorbis_decoder;
 int scePthreadCreate(void**,const void*,void*(*)(void*),void*,const char*);
+int scePthreadAttrInit(void**);
+int scePthreadAttrSetstacksize(void**,std::size_t);
+int scePthreadAttrDestroy(void**);
 int scePthreadJoin(void*,void**);
 int sceKernelUsleep(unsigned);
 unsigned long long sceKernelGetProcessTime();
@@ -98,7 +101,14 @@ bool Player::start(const QueueAd& ad) noexcept {
     playing_=false;audioDone_=true;done_=false;loading_=true;hasAudio_=false;
     durationUs_=static_cast<std::int64_t>(ad.lengthMs)*1000;startedAt_=audioDoneAt_=playedFrames_=0;
     running_=true;
-    if(scePthreadCreate(&thread_,nullptr,run,this,"opennow-ad")){
+    void* attributes=nullptr;
+    int result=scePthreadAttrInit(&attributes);
+    if(result==0){
+        result=scePthreadAttrSetstacksize(&attributes,1024*1024);
+        if(result==0)result=scePthreadCreate(&thread_,&attributes,run,this,"opennow-ad");
+        scePthreadAttrDestroy(&attributes);
+    }
+    if(result){
         thread_=nullptr;running_=false;loading_=false;done_=true;
         // The ad cannot be played: say so instead of leaving NVIDIA waiting for it.
         event(AdAction::cancel,0,"error");

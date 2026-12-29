@@ -18,6 +18,9 @@ extern "C" {
 // FFmpeg 7.0 FFCodec starts with its public AVCodec, pinned by PacBrew.
 extern const AVCodec ff_h264_decoder;
 int scePthreadCreate(void**,const void*,void*(*)(void*),void*,const char*);
+int scePthreadAttrInit(void**);
+int scePthreadAttrSetstacksize(void**,std::size_t);
+int scePthreadAttrDestroy(void**);
 int scePthreadJoin(void*,void**);
 int sceKernelUsleep(unsigned);
 unsigned long long sceKernelGetProcessTime();
@@ -76,7 +79,14 @@ bool Media::start(const StreamSettings& settings,unsigned requestedAudioChannels
  if((!settings_.hardware()&&!pixels_)||!queueReady){stop();return false;}
  if(!audioOutput_.open(requestedAudioChannels)||!audioReceiver_.open(audioOutput_.channels())){stop();return false;}
  running_=true;
- if(scePthreadCreate(&videoThread_,nullptr,decode,this,"opennow-video")||scePthreadCreate(&audioThread_,nullptr,output,this,"opennow-audio")){stop();return false;}
+ void* attributes=nullptr;
+ int result=scePthreadAttrInit(&attributes);
+ if(result==0){
+  result=scePthreadAttrSetstacksize(&attributes,1024*1024);
+  if(result==0)result=scePthreadCreate(&videoThread_,&attributes,decode,this,"opennow-video");
+  scePthreadAttrDestroy(&attributes);
+ }
+ if(result||scePthreadCreate(&audioThread_,nullptr,output,this,"opennow-audio")){stop();return false;}
  return true;
 }
 void Media::stop() noexcept {

@@ -47,6 +47,7 @@ const char* existingSeat=R"({"sessionId":"fixture-existing","status":2,"sessionR
 std::int64_t native(std::int64_t value) {return value<0?static_cast<std::int32_t>(0x80020000U|errno):value;}
 }
 extern "C" {
+void opennow_refresh_start_failed(void) {}
 int sceKernelOpen(const char* path,int flags,unsigned mode) {
     if(scenario==16&&(flags&O_CREAT)&&!std::strncmp(path,OPENNOW_SESSION_PATH,std::strlen(OPENNOW_SESSION_PATH))){errno=ENOSPC;return static_cast<int>(native(-1));}
     std::string mapped;return static_cast<int>(native(::open(mapPath(path,mapped),flags,mode)));}

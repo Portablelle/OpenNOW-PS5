@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fixed socket operation names and libcurl errors only. Never headers or bodies.
+// Fixed diagnostics and libcurl errors only. Never headers or bodies.
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -10,13 +10,22 @@ extern int sceKernelOpen(const char*,int,unsigned);
 extern int64_t sceKernelWrite(int,const void*,size_t);
 extern int sceKernelClose(int);
 extern int sceKernelRename(const char*,const char*);
-static unsigned entries;
-void opennow_network_note(const char* message) {
-    if (__atomic_fetch_add(&entries,1,__ATOMIC_RELAXED)>=64) return;
+static void network_write(const char* message) {
     int fd=sceKernelOpen(opennow_storage_file("network.log"),O_WRONLY|O_CREAT|O_APPEND,0644);
     if (fd<0) return;
     size_t size=strnlen(message,384);
     sceKernelWrite(fd,message,size);sceKernelWrite(fd,"\n",1);sceKernelClose(fd);
+}
+void opennow_network_note(const char* message) {
+    static unsigned entries;
+    if (__atomic_fetch_add(&entries,1,__ATOMIC_RELAXED)>=64) return;
+    network_write(message);
+}
+void opennow_refresh_start_failed(void) {
+    // Socket diagnostics can exhaust their budget long before the first renewal.
+    static unsigned failures;
+    if (__atomic_fetch_add(&failures,1,__ATOMIC_RELAXED)>=4) return;
+    network_write("Login refresh thread failed to start, retrying in 30 s");
 }
 void opennow_network_result(const char* operation,int result,int error) {
     char line[128];snprintf(line,sizeof(line),"%s result=%d errno=%d",operation,result,error);
